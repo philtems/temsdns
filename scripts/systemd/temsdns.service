@@ -1,0 +1,29 @@
+[Unit]
+Description=temsdns DNS server
+Documentation=https://www.tems.be
+# temsdns assure la résolution DNS : il doit être prêt avant les services
+# qui dépendent de la résolution de noms (nss-lookup) et avant le réseau.
+After=local-fs.target network-pre.target
+Before=network.target network-online.target nss-lookup.target
+Wants=network-pre.target nss-lookup.target
+
+[Service]
+# Le binaire se détache lui-même avec --daemon et écrit /tmp/temsdns.pid.
+Type=forking
+PIDFile=/tmp/temsdns.pid
+
+# Configuration
+ExecStart=/usr/local/bin/temsdns --config /etc/temsdns/temsdns.conf --daemon
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=temsdns
+
+# Restart policy
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

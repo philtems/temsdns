@@ -1,0 +1,63 @@
+[package]
+name = "temsdns"
+version = "2.0.0"
+edition = "2021"
+authors = ["Philippe TEMESI"]
+description = "A complete DNS server with DNSBL zones, forwarding, local cache and per-client rate limiting"
+license = "GPL"
+homepage = "https://www.tems.be"
+
+[profile.release]
+codegen-units = 1
+debug = "full"
+lto = true
+opt-level = "s"
+panic = "abort"
+split-debuginfo = "packed"
+strip = "symbols"
+incremental = true
+
+[lib]
+name = "temsdns"
+path = "src/lib.rs"
+
+[[bin]]
+name = "temsdns"
+path = "src/server.rs"
+
+[[bin]]
+name = "temsdns-query"
+path = "src/query.rs"
+
+[[bin]]
+name = "temsdns-keygen"
+path = "src/keygen.rs"
+
+[dependencies]
+clap = "2.34"
+ipnetwork = "0.20"
+fern = "0.6"
+log = "0.4"
+chrono = "0.4"
+bzip2 = "0.6"
+rand = "0.8"
+hickory-proto = "0.24"
+hickory-resolver = "0.24"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
+reqwest = { version = "0.11", features = ["blocking"] }
+url = "2.5"
+openssl = { version = "0.10", features = ["vendored"] }
+
+[target.'cfg(unix)'.dependencies]
+daemonize = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_EventLog",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+

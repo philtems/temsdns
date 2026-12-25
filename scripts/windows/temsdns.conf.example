@@ -1,0 +1,75 @@
+; ============================================================================
+; Exemple de configuration temsdns pour Windows (service natif)
+; Emplacement par défaut : C:\ProgramData\temsdns\temsdns.conf
+; Documentation complète : MANUAL.md / temsdns.conf.example (Linux)
+; ============================================================================
+
+[global]
+
+interface = 0.0.0.0:53
+daemon = false
+verbose = false
+event-log = true
+log = C:\ProgramData\temsdns\logs\temsdns.log
+stats-interval = 60
+reload = 60
+
+; Journal des requêtes DNS (facultatif).
+; query-log = C:\ProgramData\temsdns\logs\queries.log
+
+; Fichier des IP trouvées bloquées par une source DNSBL distante (facultatif).
+; dbl-save = C:\ProgramData\temsdns\data\dbl_ips.txt
+
+; --- Forwarding, cache, récursion ------------------------------------------
+forwarders = 1.1.1.1:53, 9.9.9.9:53
+forward-timeout-ms = 2000
+forward-attempts = 2
+forward-max-concurrent = 256
+recursion = true
+recursive-fallback = false
+cache = true
+cache-max-entries = 10000
+
+; --- Contrôle d'accès ------------------------------------------------------
+no-request-limit = 127.0.0.1, ::1
+allow-forward = 127.0.0.1, ::1, 10.0.0.0/8, 192.168.0.0/16
+; deny-file = C:\ProgramData\temsdns\deny.txt
+; whitelist = C:\ProgramData\temsdns\whitelist.txt
+; blocked-domains-file = C:\ProgramData\temsdns\blocked-domains.txt
+
+; --- Rotation des journaux -------------------------------------------------
+log-rotate-lines = 100000
+log-rotate-days = 7
+log-rotate-keep = 12
+log-rotate-archive-dir = C:\ProgramData\temsdns\logs\archives
+
+; ============================================================================
+; Zone DNSBL (adapter le domaine, l'IP et les sources)
+; ============================================================================
+[domain "dnsbl.example.com"]
+
+response = 127.0.0.2
+self = 127.0.0.2
+txt = "This IP @dotted is listed in our blocklist"
+mx = mail.example.com,10
+
+; Sources : fichiers locaux, URL HTTP(S) ou DNSBL distantes (dnsbl://...).
+; source = C:\ProgramData\temsdns\data\blocklist.txt
+; source = dnsbl://zen.spamhaus.org
+source = C:\ProgramData\temsdns\data\blocklist.txt
+
+; ============================================================================
+; Zone autoritaire statique (facultatif - décommenter et fournir le fichier)
+; ============================================================================
+; [zone "static.example.org"]
+; file = C:\ProgramData\temsdns\data\static.example.org.zone
+; ttl = 300
+; allow-any = false
+
+; ============================================================================
+; Réplication des zones statiques (facultatif)
+; Voir SPEC_REPLICATION.md. Utiliser des chemins Windows pour state-file,
+; storage-dir et key-file, par exemple :
+;   C:\ProgramData\temsdns\data\replication-master.state
+;   C:\ProgramData\temsdns\data\replication-slave
+; ============================================================================

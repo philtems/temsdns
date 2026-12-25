@@ -1,0 +1,395 @@
+; ============================================================================
+; Exemple complet de configuration pour temsdns v2.0.0
+; Philippe TEMESI - https://www.tems.be - 2026
+; ============================================================================
+;
+; Syntaxe INI :
+;   - sections : [global], [rate-limit], [domain "nom.de.zone"], [zone "nom.de.zone"]
+;   - commentaires : lignes commençant par '#' ou ';'
+;   - clés insensibles à la casse
+;   - clés répétables : txt, mx, source, source-file, whitelist, rule, etc.
+;   - booléens : true/yes/1/on ou false/no/0/off
+;   - listes : éléments séparés par des virgules
+;
+; Tous les chemins et domaines ci-dessous sont des exemples à adapter.
+; ============================================================================
+
+; ============================================================================
+; SECTION [global]
+; ============================================================================
+[global]
+
+; --- Écoute et exécution ---------------------------------------------------
+; Adresse d'écoute UDP + TCP. Port 53 si omis. IPv6 : [2001:db8::1]:53.
+interface = 0.0.0.0:53
+
+; Démarre en arrière-plan (fichier PID : /tmp/temsdns.pid).
+daemon = true
+
+; Journal principal du serveur (niveau DEBUG si true).
+verbose = false
+log = /var/log/temsdns/temsdns.log
+; Copie des journaux dans l'Event Log Windows (source temsdns).
+; Activé par défaut lorsque temsdns tourne comme service Windows.
+event-log = true
+
+; Intervalle de journalisation des statistiques en secondes (0 = désactivé).
+stats-interval = 60
+
+; Intervalle de rechargement automatique en minutes (0 = désactivé).
+; SIGHUP déclenche aussi un rechargement immédiat.
+reload = 60
+
+; --- Contrôle d'accès et whitelist DNSBL ----------------------------------
+; Plafond historique de requêtes par minute et par IP (0 = illimité).
+; Voir [rate-limit] pour le limiteur complet. Si des réglages explicites de
+; rate limiting sont définis, ils remplacent ce plafond historique.
+max-requests = 0
+
+; Clients exemptés du limiteur de débit (liste inline, séparée par des virgules).
+no-request-limit = 127.0.0.1, ::1, 192.168.1.0/24
+
+; Fichier de clients exemptés du limiteur (une IP/CIDR par ligne).
+no-request-limit-file = /etc/temsdns/no-request-limit.conf
+
+; Clients totalement interdits (aucune réponse DNS, priorité absolue).
+deny-file = /etc/temsdns/deny.conf
+
+; Whitelist DNSBL globale : sources locales ou URL HTTP(S), séparées par des
+; virgules. Les IP listées ne sont jamais déclarées bloquées par les zones.
+; Les entrées doivent être des IP/CIDR IPv4. Clés répétables.
+whitelist = /etc/temsdns/whitelist.txt, https://example.org/whitelist.txt
+; Alias de whitelist :
+whitelist-source = /etc/temsdns/whitelist-extra.txt
+
+; --- Forwarding et ACL de forwarding --------------------------------------
+; Clients autorisés à interroger des domaines externes (non locaux).
+; Liste inline répétable ; si totalement vide, le forwarding est refusé.
+allow-forward = 127.0.0.1, ::1, 192.168.1.0/24
+
+; Fichier(s) de clients autorisés à forwarder (IP/CIDR une par ligne).
+allow-forward-file = /etc/temsdns/allow-forward.conf
+
+; --- Blocage de domaines ----------------------------------------------------
+; Fichier texte, un domaine par ligne :
+;   domain.tld          (correspondance exacte)
+;   www.domain.tld      (correspondance exacte)
+;   *.domain.tld        (tous les sous-domaines, pas domain.tld lui-même)
+; Pour un domaine bloqué : requête A (type 1) => 127.0.0.66, autres types => REFUSED.
+blocked-domains-file = /etc/temsdns/blocked-domains.txt
+
+; Portée du blocage : si `blocked-domains-clients` et/ou
+; `blocked-domains-clients-file` sont renseignés, seuls ces clients sont
+; concernés. Sinon le blocage est global (tous les clients).
+; blocked-domains-clients = 192.168.1.0/24, 203.0.113.10
+; blocked-domains-clients-file = /etc/temsdns/blocked-domains-clients.txt
+
+; En mode global, liste d'exceptions (IP/CIDR de clients jamais bloqués par
+; cette fonction). Les exceptions sont également prioritaires en mode ciblé.
+; blocked-domains-exceptions = 127.0.0.1, ::1, 10.0.0.0/8
+; blocked-domains-exceptions-file = /etc/temsdns/blocked-domains-exceptions.txt
+
+; Serveurs DNS amont : IP (port 53) ou IP:port. IPv6 : adresse nue ou [adresse]:port.
+forwarders = 1.1.1.1:53, 9.9.9.9:53, [2606:4700:4700::1111]:53
+
+; Timeout par tentative vers un amont (millisecondes, minimum 1).
+forward-timeout-ms = 2000
+
+; Nombre total de tentatives avant SERVFAIL (minimum 1).
+forward-attempts = 2
+
+; Plafond global de requêtes amont simultanées (minimum 1).
+forward-max-concurrent = 256
+
+; --- Résolution récursive directe depuis la racine ------------------------
+; Active la résolution itérative depuis les serveurs racine lorsque la liste
+; forwarders est vide (true par défaut). Si des forwarders sont configurés,
+; ils restent prioritaires ; mettre recursive-fallback = true pour basculer
+; vers la résolution racine si tous les forwarders échouent.
+recursion = true
+recursive-fallback = false
+
+; Cache interne du résolveur récursif (délégations et adresses de NS).
+; cache-ttl plafonne la durée de conservation (en secondes, 0 désactive le cache).
+recursor-cache = true
+recursor-cache-ttl = 3600
+recursor-cache-max-entries = 10000
+
+; Serveurs racine explicites (IP ou IP:port), séparés par des virgules.
+; Si cette option est absente ou vide, les 13 hints IPv4 intégrés sont utilisés.
+; Alias de clé : root-hints.
+root-servers = 198.41.0.4, 170.247.170.2, 192.33.4.12, 199.7.91.13, 192.203.230.10, 192.5.5.241, 192.112.36.4, 198.97.190.53, 192.36.148.17, 192.58.128.30, 193.0.14.129, 199.7.83.42, 202.12.27.33
+
+; --- Cache local des réponses forwardées ----------------------------------
+; Active/désactive le cache (true par défaut).
+cache = true
+; Alias de cache :
+; cache-enabled = true
+
+; Nombre maximal d'entrées en cache.
+cache-max-entries = 10000
+
+; TTL minimal et maximal appliqués aux réponses mises en cache.
+; 0 désactive respectivement le plancher ou le plafond.
+cache-min-ttl = 0
+cache-max-ttl = 86400
+
+; TTL négatif de repli si une réponse NXDOMAIN/NODATA n'a pas de SOA.
+cache-negative-ttl = 60
+
+; --- Journaux --------------------------------------------------------------
+; Journal des requêtes DNS (écriture asynchrone, créé/tronqué au démarrage).
+query-log = /var/log/temsdns/queries.log
+
+; Fichier des IP trouvées bloquées par une source DNSBL distante (dnsbl://).
+dbl-save = /var/lib/temsdns/dbl_ips.txt
+
+; --- Nettoyage / rotation des journaux ------------------------------------
+; S'applique aux fichiers configurés par `log`, `query-log` et `dbl-save`.
+; Lorsqu'un seuil est atteint, le fichier est compressé en bzip2 (niveau 9)
+; et le serveur continue d'écrire dans un nouveau fichier vide.
+; Rotation dès que le nombre de lignes atteint ce seuil (0 = désactivé).
+log-rotate-lines = 100000
+; Rotation dès que le fichier courant atteint cette ancienneté en jours
+; (0 = désactivé). Si les deux seuils sont définis, le premier atteint gagne.
+log-rotate-days = 7
+; Nombre d'archives .bz2 conservées par fichier journal (0 ou `unlimited` = illimité).
+log-rotate-keep = 12
+; Dossier d'archivage des fichiers .bz2. Omis, chaque archive est placée
+; dans le même dossier que le journal dont elle provient.
+; Alias de clé : log-rotate-dir, log-archive-dir.
+log-rotate-archive-dir = /var/log/temsdns/archives
+
+; --- Rate limiting, forme longue (alternative à [rate-limit]) --------------
+; Ces clés peuvent être placées dans [global] au lieu de la section dédiée.
+; Les valeurs ci-dessous sont volontairement commentées car la section
+; [rate-limit] plus bas les définit déjà avec les noms courts.
+;
+; rate-limit = true
+; rate-limit-rate = 10
+; rate-limit-burst = 20
+; rate-limit-max-delay-ms = 300
+; rate-limit-cooldown = 10
+; rate-limit-ipv6-prefix = 64
+; rate-limit-max-buckets = 100000
+; rule = 192.168.1.0/24, rate=20, burst=40, max-delay-ms=200
+; rate-rule = 10.0.0.0/8, unlimited
+
+; ============================================================================
+; SECTION [rate-limit]
+; Limitation de débit par IP cliente individuelle.
+; ============================================================================
+[rate-limit]
+
+; Active le limiteur (défaut : activé si max-requests > 0 ou réglage explicite).
+enabled = true
+
+; Débit soutenu en requêtes par seconde et par IP cliente.
+rate = 10
+
+; Rafale immédiate de jetons par IP cliente.
+burst = 20
+
+; Retard maximal accordé pour lisser une requête en excès (millisecondes).
+; Au-delà de ce délai, la requête reçoit REFUSED. 0 interdit tout retard.
+max-delay-ms = 300
+
+; Durée de refus (secondes) après un dépassement ayant renvoyé REFUSED.
+cooldown = 10
+
+; Préfixe de regroupement des clients IPv6 (0-128 ; 128 = par adresse exacte).
+ipv6-prefix = 64
+
+; Nombre maximal de seaux de clients suivis simultanément.
+max-buckets = 100000
+
+; Règles CIDR individuelles (répétables). Chaque règle s'applique séparément
+; à chaque IP de la plage ; la règle au préfixe le plus long gagne.
+; Dans une règle, les valeurs non précisées sont rate=10, burst=20,
+; max-delay-ms=300, cooldown=10. Syntaxe : CIDR, rate=, burst=, max-delay-ms=,
+; cooldown=, unlimited. Alias de clé : rate-rule.
+rule = 192.168.1.0/24, rate=20, burst=40, max-delay-ms=200, cooldown=10
+rule = 192.168.1.50, rate=50, burst=100, max-delay-ms=0, cooldown=5
+rule = 10.0.0.0/8, unlimited
+
+; ============================================================================
+; SECTION [domain "nom"]
+; Zone DNSBL locale. Répétez cette section pour plusieurs zones.
+; ============================================================================
+[domain "dnsbl1.example.com"]
+
+; IP renvoyée en A pour une IP bloquée (défaut : 127.0.0.2).
+response = 127.0.0.2
+
+; IP renvoyée pour les requêtes A sur le domaine de la zone lui-même.
+; Sert aussi d'additional A pour l'enregistrement NS (défaut : 127.0.0.2).
+self = 192.0.2.10
+
+; Enregistrements TXT du domaine de la zone (répétables).
+; Substitutions : @ ou @dotted = IP pointée, @reversed = IP inversée.
+; Pour une requête TXT de listing, seul le premier TXT est utilisé.
+txt = "This IP @dotted is listed in our blocklist"
+txt = "Reversed form: @reversed - Contact: abuse@example.com"
+
+; Enregistrements MX du domaine de la zone (répétables), format serveur,priorité.
+mx = mail.example.com,10
+mx = backup-mail.example.com,20
+
+; Sources de blocklist (répétables) :
+; - fichier local : une IP ou un CIDR IPv4 par ligne
+source = /etc/temsdns/lists/blocklist.txt
+source = /etc/temsdns/lists/ranges.txt
+; - URL HTTP/HTTPS (même format que les fichiers locaux)
+source = http://lists.example.com/blocklist.txt
+source = https://lists.example.com/blocklist.txt
+; - DNSBL distante interrogée en temps réel (réponse A = IP bloquée)
+source = dnsbl://zen.spamhaus.org
+source = dnsbl://b.barracudacentral.org
+
+; Fichier listant une source par ligne (chemin local, URL ou dnsbl://domaine).
+; Répétable également.
+source-file = /etc/temsdns/sources/dnsbl1.sources
+
+; ============================================================================
+; Deuxième zone : exemple avec valeurs par défaut et sources minimales
+; ============================================================================
+[domain "dnsbl2.example.net"]
+
+; response et self omis => 127.0.0.2 par défaut.
+txt = "Listed by dnsbl2.example.net"
+mx = mx1.example.net,5
+source = https://lists.example.net/blocklist.txt
+source = dnsbl://other-blocklist.net
+source-file = /etc/temsdns/sources/dnsbl2.sources
+
+; ============================================================================
+; EXEMPLE DE ZONES AUTORITAIRES STATIQUES
+; ============================================================================
+; Une section [zone "apex"] = une vue complète de la zone.
+; Plusieurs sections pour le même apex = vues par client :
+;   - une seule déclaration sans `clients`/`clients-file` (vue par défaut) ;
+;   - les autres déclarations ciblent des clients (préfixe le plus long gagnant).
+; Fichier de zone : un enregistrement par ligne (espaces ou tabulations) :
+;   @ 300 A 192.0.2.10
+;   www A 192.0.2.20
+;   www AAAA 2001:db8::20
+;   @ MX 10 mail.example.org.
+;   @ TXT "v=spf1 mx -all"
+;   blog CNAME www
+; Types supportés : A, AAAA, MX, TXT, CNAME. SOA/NS sont synthétisés.
+[zone "static.example.org"]
+file = /etc/temsdns/zones/static.example.org.default.zone
+ttl = 300
+allow-any = false
+
+[zone "static.example.org"]
+view = "interne"
+clients = 10.0.0.0/8, 192.168.1.0/24
+clients-file = /etc/temsdns/zones/static.example.org.clients
+file = /etc/temsdns/zones/static.example.org.interne.zone
+ttl = 600
+allow-any = true
+
+; ============================================================================
+; EXEMPLE DE RÉPLICATION DES ZONES STATIQUES (désactivé par défaut)
+; ============================================================================
+; La réplication est propriétaire, sur TCP/53 (QTYPE 65280, option EDNS 65080).
+; Seules les zones statiques sont répliquées ; DNSBL, logs et autres réglages
+; restent locaux à chaque serveur. Voir SPEC_REPLICATION.md pour le protocole.
+; Génération d'une clé : temsdns-keygen generate -o /etc/temsdns/replication.key --peer secondary-1
+; Vérification d'une copie : temsdns-keygen verify fichier-maitre fichier-esclave
+;
+; --- Exemple côté MAÎTRE (décommenter et adapter) ---------------------------
+; [replication]
+; enabled = true
+; role = master
+; verify-minutes = 5
+; propagate-delay-minutes = 1
+; state-file = /var/lib/temsdns/replication-master.state
+; master-id = "master.example.net"
+;
+; [replication-slave "secondary-1"]
+; address = 203.0.113.20
+; port = 53
+; security = both
+; encrypt = true
+; key-id = "2026-01"
+; key-file = /etc/temsdns/replication-secondary-1.key
+;
+; [replication-slave "secondary-2"]
+; address = 203.0.113.21
+; security = key
+; encrypt = false
+; key-id = "2026-01"
+; key-file = /etc/temsdns/replication-secondary-2.key
+;
+; --- Exemple côté ESCLAVE (décommenter et adapter) -------------------------
+; [replication]
+; enabled = true
+; role = slave
+; slave-id = "secondary-1"
+; security = both
+; encrypt = true
+; key-id = "2026-01"
+; key-file = /etc/temsdns/replication-master.key
+; allowed-masters = 203.0.113.10, 2001:db8::10
+; storage-dir = /var/lib/temsdns/replication-slave
+; max-snapshot-bytes = 16777216
+;
+; IMPORTANT : en rôle slave, les zones statiques sont exclusivement gérées
+; par le maître ; aucune section [zone "..."] locale n'est autorisée.
+; Les sections [domain "..."] (DNSBL), journaux et autres réglages restent
+; locaux et indépendants.
+
+; ============================================================================
+; EXEMPLES DE FICHIERS EXTERNES
+; ============================================================================
+;
+; --- /etc/temsdns/allow-forward.conf ---
+; # Une IP ou un CIDR IPv4/IPv6 par ligne
+; 127.0.0.1
+; ::1
+; 192.168.1.0/24
+; 2001:db8::/32
+;
+; --- /etc/temsdns/no-request-limit.conf ---
+; # Clients exemptés du limiteur
+; 127.0.0.1
+; 192.168.1.0/24
+; 10.0.0.0/8
+;
+; --- /etc/temsdns/deny.conf ---
+; # Clients totalement interdits
+; 198.51.100.0/24
+; 203.0.113.17
+;
+; --- /etc/temsdns/whitelist.txt (IP/CIDR IPv4 uniquement) ---
+; # IP jamais bloquées par les zones DNSBL
+; 192.0.2.1
+; 198.51.100.0/24
+;
+; --- /etc/temsdns/lists/blocklist.txt (fichier source d'une zone) ---
+; # Une IP IPv4 ou un CIDR IPv4 par ligne
+; 192.0.2.100
+; 198.51.100.0/24
+; 203.0.113.50
+;
+; --- /etc/temsdns/sources/dnsbl1.sources (fichier source-file) ---
+; # Une source par ligne : chemin existant, URL ou dnsbl://domaine
+; /etc/temsdns/lists/blocklist.txt
+; https://lists.example.com/blocklist.txt
+; dnsbl://zen.spamhaus.org
+;
+; --- /etc/default/temsdns (fichier d'environnement des scripts de service) ---
+; DOMAINS="-D dnsbl1.example.com"
+; RESPONSE_IP="-r 127.0.0.2"
+; SELF_IP="-s 192.0.2.10"
+; SOURCES="-f /etc/temsdns/lists/blocklist.txt -f dnsbl://zen.spamhaus.org"
+; TXT="--txt \"This IP @ is listed\""
+; QUERY_LOG="--query-log /var/log/temsdns/queries.log"
+; DBL_SAVE="--dbl-save /var/lib/temsdns/dbl_ips.txt"
+; RATE_LIMIT="--max-requests 1000"
+; NO_LIMIT="--no-request-limit 127.0.0.1,192.168.1.0/24"
+; INTERFACE="-i 0.0.0.0:53"
+; VERBOSE=""
+; DAEMON_OPTS="$DOMAINS $RESPONSE_IP $SELF_IP $SOURCES $TXT $QUERY_LOG $DBL_SAVE $RATE_LIMIT $NO_LIMIT $INTERFACE $VERBOSE"
