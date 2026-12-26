@@ -59,6 +59,7 @@ pub struct DNSBLServer {
     replication_master: Option<Arc<MasterReplicator>>,
     recursion_enabled: bool,
     recursive_fallback: bool,
+    allow_any_queries: bool,
     in_flight: Arc<AsyncMutex<HashMap<CacheKey, Weak<AsyncMutex<()>>>>>,
     stats: Arc<ServerStats>,
 }
@@ -130,6 +131,7 @@ impl DNSBLServer {
             replication_master: None,
             recursion_enabled: false,
             recursive_fallback: false,
+            allow_any_queries: false,
             in_flight: Arc::new(AsyncMutex::new(HashMap::new())),
             stats: Arc::new(ServerStats::default()),
         }
@@ -147,6 +149,11 @@ impl DNSBLServer {
 
     pub fn with_static_zones(mut self, static_zones: StaticZones) -> Self {
         self.static_zones = static_zones;
+        self
+    }
+
+    pub fn with_allow_any_queries(mut self, allow_any_queries: bool) -> Self {
+        self.allow_any_queries = allow_any_queries;
         self
     }
 
@@ -594,6 +601,21 @@ impl DNSBLServer {
         qtype: RecordType,
         rate_action: Option<&str>,
     ) -> Message {
+        if qtype == RecordType::ANY && !self.allow_any_queries {
+            self.stats.inc_refusal();
+            self.log_query(
+                src_addr,
+                domain,
+                qtype,
+                ResponseCode::Refused,
+                None,
+                None,
+                None,
+                Some("ANY_DISABLED"),
+            );
+            return error_response(query, ResponseCode::Refused);
+        }
+
         let now = Instant::now();
         let recursion_desired = query.recursion_desired();
 
@@ -1750,6 +1772,26 @@ mod tests {
             }
         });
         (addr, count)
+    }
+
+    #[tokio::test]
+    async fn external_any_queries_are_refused_by_default_and_can_be_enabled() {
+        let (upstream, upstream_count) = spawn_counting_upstream().await;
+        let allowed: SocketAddr = "127.0.0.1:53000".parse().unwrap();
+        let query = make_query("any.remote.test.", RecordType::ANY, true);
+
+        let server = local_zone_server(true, Some(upstream), RateLimiter::new(Default::default()));
+        let refused = server.handle_query_message(&query, allowed).await.unwrap();
+        assert_eq!(refused.response_code(), ResponseCode::Refused);
+        assert_eq!(upstream_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(server.stats_snapshot().refusals, 1);
+
+        let server = local_zone_server(true, Some(upstream), RateLimiter::new(Default::default()))
+            .with_allow_any_queries(true);
+        let answer = server.handle_query_message(&query, allowed).await.unwrap();
+        assert_eq!(answer.response_code(), ResponseCode::NoError);
+        assert!(!answer.answers().is_empty());
+        assert_eq!(upstream_count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

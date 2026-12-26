@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 
 use hickory_proto::op::{Message, ResponseCode};
-use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, NS, SOA, TXT};
+use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, NS, PTR, SOA, SRV, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use ipnetwork::IpNetwork;
 
@@ -301,9 +301,16 @@ fn rdata_to_snapshot(rdata: &RData) -> Result<SnapshotRData, String> {
         RData::A(A(address)) => Ok(SnapshotRData::A(*address)),
         RData::AAAA(AAAA(address)) => Ok(SnapshotRData::Aaaa(*address)),
         RData::CNAME(CNAME(name)) => Ok(SnapshotRData::Cname(normalize_domain(&name.to_ascii()))),
+        RData::PTR(PTR(name)) => Ok(SnapshotRData::Ptr(normalize_domain(&name.to_ascii()))),
         RData::MX(mx) => Ok(SnapshotRData::Mx {
             preference: mx.preference(),
             exchange: normalize_domain(&mx.exchange().to_ascii()),
+        }),
+        RData::SRV(srv) => Ok(SnapshotRData::Srv {
+            priority: srv.priority(),
+            weight: srv.weight(),
+            port: srv.port(),
+            target: snapshot_name(srv.target()),
         }),
         RData::TXT(txt) => {
             let strings: Vec<Vec<u8>> = txt.txt_data().iter().map(|item| item.to_vec()).collect();
@@ -328,6 +335,11 @@ fn snapshot_rdata_to_rdata(rdata: &SnapshotRData) -> Result<RData, String> {
                 .ok_or_else(|| format!("Invalid CNAME target in snapshot: {}", target))?;
             Ok(RData::CNAME(CNAME(name)))
         }
+        SnapshotRData::Ptr(target) => {
+            let name = make_dns_name(target)
+                .ok_or_else(|| format!("Invalid PTR target in snapshot: {}", target))?;
+            Ok(RData::PTR(PTR(name)))
+        }
         SnapshotRData::Mx {
             preference,
             exchange,
@@ -335,6 +347,16 @@ fn snapshot_rdata_to_rdata(rdata: &SnapshotRData) -> Result<RData, String> {
             let name = make_dns_name(exchange)
                 .ok_or_else(|| format!("Invalid MX exchange in snapshot: {}", exchange))?;
             Ok(RData::MX(MX::new(*preference, name)))
+        }
+        SnapshotRData::Srv {
+            priority,
+            weight,
+            port,
+            target,
+        } => {
+            let name = make_dns_name(target)
+                .ok_or_else(|| format!("Invalid SRV target in snapshot: {}", target))?;
+            Ok(RData::SRV(SRV::new(*priority, *weight, *port, name)))
         }
         SnapshotRData::Txt(strings) => Ok(RData::TXT(TXT::from_bytes(
             strings.iter().map(|string| string.as_slice()).collect(),
@@ -671,6 +693,29 @@ fn parse_zone_line(
                 .ok_or_else(|| format!("{}: invalid CNAME target '{}'", line_context(), value))?;
             RData::CNAME(CNAME(name))
         }
+        "PTR" => {
+            let value = single_rdata_token(rdata_text, &line_context(), "PTR")?;
+            let target = resolve_target_name(value, origin, filename, line_number)?;
+            let name = make_dns_name(&target)
+                .ok_or_else(|| format!("{}: invalid PTR target '{}'", line_context(), value))?;
+            RData::PTR(PTR(name))
+        }
+        "SRV" => {
+            let fields: Vec<&str> = rdata_text.split_whitespace().collect();
+            if fields.len() != 4 {
+                return Err(format!(
+                    "{}: SRV requires priority, weight, port and target",
+                    line_context()
+                ));
+            }
+            let priority = parse_u16_field(fields[0], "SRV priority", &line_context())?;
+            let weight = parse_u16_field(fields[1], "SRV weight", &line_context())?;
+            let port = parse_u16_field(fields[2], "SRV port", &line_context())?;
+            let target = resolve_srv_target_name(fields[3], origin, filename, line_number)?;
+            let name = make_dns_name(&target)
+                .ok_or_else(|| format!("{}: invalid SRV target '{}'", line_context(), fields[3]))?;
+            RData::SRV(SRV::new(priority, weight, port, name))
+        }
         "MX" => {
             let mut parts = rdata_text.split_whitespace();
             let priority_text = parts
@@ -705,7 +750,7 @@ fn parse_zone_line(
         }
         other => {
             return Err(format!(
-                "{}: unsupported record type '{}' (supported: A, AAAA, MX, TXT, CNAME)",
+                "{}: unsupported record type '{}' (supported: A, AAAA, MX, TXT, CNAME, PTR, SRV)",
                 line_context(),
                 other
             ));
@@ -713,6 +758,12 @@ fn parse_zone_line(
     };
 
     Ok((owner, StaticRecord { ttl, rdata }))
+}
+
+fn parse_u16_field(value: &str, name: &str, context: &str) -> Result<u16, String> {
+    value
+        .parse::<u16>()
+        .map_err(|error| format!("{}: invalid {} '{}' ({})", context, name, value, error))
 }
 
 fn take_token(input: &str) -> Option<(&str, &str)> {
@@ -791,7 +842,7 @@ fn resolve_owner_name(
     } else {
         format!("{}.{}", token.to_ascii_lowercase(), origin)
     };
-    validate_dns_name(&owner).map_err(|error| {
+    validate_owner_name(&owner).map_err(|error| {
         format!(
             "{}:{}: invalid owner '{}': {}",
             filename, line_number, token, error
@@ -828,17 +879,44 @@ fn resolve_target_name(
     Ok(target)
 }
 
+fn resolve_srv_target_name(
+    token: &str,
+    origin: &str,
+    filename: &str,
+    line_number: usize,
+) -> Result<String, String> {
+    if token == "." {
+        return Ok(String::new());
+    }
+    resolve_target_name(token, origin, filename, line_number)
+}
+
 fn validate_dns_name(name: &str) -> Result<(), String> {
+    validate_dns_name_inner(name, false)
+}
+
+fn validate_owner_name(name: &str) -> Result<(), String> {
+    validate_dns_name_inner(name, true)
+}
+
+fn validate_dns_name_inner(name: &str, allow_wildcard: bool) -> Result<(), String> {
     if name.is_empty() {
         return Err("empty name".to_string());
     }
     if name.len() > 253 {
         return Err("name too long".to_string());
     }
-    if name.contains('*') {
-        return Err("wildcards are not supported".to_string());
+    let mut labels = name.split('.').peekable();
+    if allow_wildcard && labels.peek().is_some_and(|label| *label == "*") {
+        labels.next();
+        if labels.peek().is_none() {
+            return Err("wildcard must have a parent domain".to_string());
+        }
     }
-    for label in name.split('.') {
+    for label in labels {
+        if label == "*" {
+            return Err("wildcard is only allowed as the leftmost label".to_string());
+        }
         if label.is_empty() || label.len() > 63 {
             return Err("invalid domain label length".to_string());
         }
@@ -914,8 +992,20 @@ fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+fn snapshot_name(name: &Name) -> String {
+    if name.is_root() {
+        String::new()
+    } else {
+        normalize_domain(&name.to_ascii())
+    }
+}
+
 fn make_dns_name(canonical: &str) -> Option<Name> {
-    Name::from_ascii(format!("{}.", canonical)).ok()
+    if canonical.is_empty() {
+        Some(Name::root())
+    } else {
+        Name::from_ascii(format!("{}.", canonical)).ok()
+    }
 }
 
 fn cname_target_name(rdata: &RData) -> Option<String> {
@@ -951,6 +1041,8 @@ fn rdata_matches_qtype(rdata: &RData, qtype: RecordType) -> bool {
             | (RData::MX(_), RecordType::MX)
             | (RData::TXT(_), RecordType::TXT)
             | (RData::CNAME(_), RecordType::CNAME)
+            | (RData::PTR(_), RecordType::PTR)
+            | (RData::SRV(_), RecordType::SRV)
     )
 }
 
@@ -991,6 +1083,26 @@ fn add_apex_ns_answer(response: &mut Message, qname: &Name, view: &StaticView) {
     }
 }
 
+fn find_wildcard_records<'a>(view: &'a StaticView, domain: &str) -> Option<&'a Vec<StaticRecord>> {
+    let mut candidate = domain;
+    while let Some(dot) = candidate.find('.') {
+        candidate = &candidate[dot + 1..];
+        let wildcard = format!("*.{}", candidate);
+        if let Some(records) = view.records.get(&wildcard) {
+            if !records.is_empty() {
+                return Some(records);
+            }
+        }
+        if candidate == view.origin {
+            break;
+        }
+        if !candidate.ends_with(&format!(".{}", view.origin)) {
+            break;
+        }
+    }
+    None
+}
+
 fn build_response(
     zones: &HashMap<String, Arc<StaticZone>>,
     query: &Message,
@@ -1011,7 +1123,12 @@ fn build_response(
 
     let is_apex = domain == view.origin;
     let empty = Vec::new();
-    let records = view.records.get(domain).unwrap_or(&empty);
+    let exact_records = view.records.get(domain);
+    let records = match exact_records {
+        Some(records) if !records.is_empty() => records,
+        _ if !is_apex => find_wildcard_records(view, domain).unwrap_or(&empty),
+        _ => &empty,
+    };
     if !is_apex && records.is_empty() {
         response.set_response_code(ResponseCode::NXDomain);
         add_soa_authority(&mut response, view);
@@ -1049,7 +1166,12 @@ fn build_response(
                 add_apex_ns_answer(&mut response, qname, view);
             }
         }
-        RecordType::A | RecordType::AAAA | RecordType::MX | RecordType::TXT => {
+        RecordType::A
+        | RecordType::AAAA
+        | RecordType::MX
+        | RecordType::TXT
+        | RecordType::PTR
+        | RecordType::SRV => {
             let mut matched = false;
             for record in records {
                 if rdata_matches_qtype(&record.rdata, qtype) {
@@ -1212,7 +1334,9 @@ mod tests {
              @\tMX\t10 mail.example.test.\n\
              @   TXT   \"v=spf1 mx -all\"\n\
              alias\tCNAME\twww\n\
-             ext\tCNAME\texternal.example.org.\n",
+             ext\tCNAME\texternal.example.org.\n\
+             reverse\tPTR\twww.example.test.\n\
+             _http._tcp\t300\tSRV\t10 5 80 www\n",
         );
         let zones = StaticZones::load(vec![config(
             "example.test",
@@ -1275,6 +1399,220 @@ mod tests {
         ));
 
         let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn supports_ptr_and_srv_records() {
+        let forward_file = temp_file(
+            "ptr-srv-forward",
+            "@ 300 A 192.0.2.10\n\
+             _ldap._tcp 300 SRV 10 5 389 ldap.example.test.\n\
+             _ldap._tcp 600 SRV 20 0 389 ldap\n\
+             _down._tcp SRV 0 0 0 .\n",
+        );
+        let reverse_file = temp_file(
+            "ptr-srv-reverse",
+            "10 300 PTR host.example.test.\n\
+             11 PTR other.example.test.\n",
+        );
+        let zones = StaticZones::load(vec![
+            config("example.test", forward_file.clone(), vec![], true, None),
+            config(
+                "2.0.192.in-addr.arpa",
+                reverse_file.clone(),
+                vec![],
+                true,
+                None,
+            ),
+        ])
+        .unwrap();
+        let client = "198.51.100.10";
+
+        let srv = resolve_name(&zones, "_ldap._tcp.example.test", RecordType::SRV, client);
+        assert_eq!(srv.response.response_code(), ResponseCode::NoError);
+        assert!(srv.response.authoritative());
+        let srv_records: Vec<&hickory_proto::rr::rdata::SRV> = srv
+            .response
+            .answers()
+            .iter()
+            .filter_map(|record| match record.data() {
+                Some(RData::SRV(srv)) => Some(srv),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(srv_records.len(), 2);
+        assert!(srv_records.iter().any(|srv| {
+            srv.priority() == 10
+                && srv.weight() == 5
+                && srv.port() == 389
+                && srv
+                    .target()
+                    .to_ascii()
+                    .eq_ignore_ascii_case("ldap.example.test.")
+        }));
+        assert!(srv_records.iter().any(|srv| {
+            srv.priority() == 20
+                && srv.weight() == 0
+                && srv.port() == 389
+                && srv
+                    .target()
+                    .to_ascii()
+                    .eq_ignore_ascii_case("ldap.example.test.")
+        }));
+
+        let down = resolve_name(&zones, "_down._tcp.example.test", RecordType::SRV, client);
+        assert_eq!(down.response.answers().len(), 1);
+        assert!(matches!(
+            down.response.answers()[0].data(),
+            Some(RData::SRV(srv)) if srv.target().is_root()
+        ));
+
+        let ptr = resolve_name(&zones, "10.2.0.192.in-addr.arpa", RecordType::PTR, client);
+        assert_eq!(ptr.response.response_code(), ResponseCode::NoError);
+        assert!(ptr
+            .response
+            .answers()
+            .iter()
+            .any(|record| matches!(record.data(), Some(RData::PTR(ptr)) if ptr.0.to_ascii().eq_ignore_ascii_case("host.example.test."))));
+
+        // ANY renvoie bien PTR/SRV.
+        let any = resolve_name(&zones, "_ldap._tcp.example.test", RecordType::ANY, client);
+        assert_eq!(any.response.answers().len(), 2);
+        assert!(any
+            .response
+            .answers()
+            .iter()
+            .all(|record| matches!(record.data(), Some(RData::SRV(_)))));
+
+        let _ = fs::remove_file(forward_file);
+        let _ = fs::remove_file(reverse_file);
+    }
+
+    #[test]
+    fn supports_simple_wildcard_records() {
+        let file = temp_file(
+            "wildcard",
+            "@ 300 A 192.0.2.10\n\
+             www 300 A 192.0.2.20\n\
+             * 600 A 192.0.2.99\n\
+             * 300 TXT \"wild\"\n\
+             *.sub 300 A 192.0.2.50\n\
+             *.alias CNAME www\n",
+        );
+        let zones = StaticZones::load(vec![config(
+            "example.test",
+            file.clone(),
+            vec![],
+            true,
+            None,
+        )])
+        .unwrap();
+        let client = "198.51.100.10";
+
+        let explicit = resolve_name(&zones, "www.example.test", RecordType::A, client);
+        assert!(matches!(
+            explicit.response.answers()[0].data(),
+            Some(RData::A(A(ip))) if *ip == Ipv4Addr::new(192, 0, 2, 20)
+        ));
+
+        for domain in ["foo.example.test", "a.b.example.test"] {
+            let answer = resolve_name(&zones, domain, RecordType::A, client);
+            assert_eq!(answer.response.response_code(), ResponseCode::NoError);
+            assert_eq!(answer.response.answers().len(), 1);
+            let record = &answer.response.answers()[0];
+            assert_eq!(record.name().to_ascii().trim_end_matches('.'), domain);
+            assert_eq!(record.ttl(), 600);
+            assert!(matches!(
+                record.data(),
+                Some(RData::A(A(ip))) if *ip == Ipv4Addr::new(192, 0, 2, 99)
+            ));
+        }
+
+        // Un wildcard plus spécifique l'emporte.
+        let sub = resolve_name(&zones, "x.sub.example.test", RecordType::A, client);
+        assert!(matches!(
+            sub.response.answers()[0].data(),
+            Some(RData::A(A(ip))) if *ip == Ipv4Addr::new(192, 0, 2, 50)
+        ));
+
+        // Un nom explicitement déclaré ne retombe pas sur le wildcard pour un
+        // type absent : il renvoie NODATA.
+        let nodata = resolve_name(&zones, "www.example.test", RecordType::AAAA, client);
+        assert_eq!(nodata.response.response_code(), ResponseCode::NoError);
+        assert!(nodata.response.answers().is_empty());
+        assert!(matches!(
+            nodata.response.name_servers()[0].data(),
+            Some(RData::SOA(_))
+        ));
+
+        let txt = resolve_name(&zones, "foo.example.test", RecordType::TXT, client);
+        assert!(txt.response.answers().iter().any(|record| {
+            matches!(record.data(), Some(RData::TXT(txt)) if txt.txt_data()[0].as_ref() == b"wild")
+        }));
+
+        let cname = resolve_name(&zones, "hello.alias.example.test", RecordType::A, client);
+        assert_eq!(cname.response.answers().len(), 2);
+        assert!(matches!(
+            cname.response.answers()[0].data(),
+            Some(RData::CNAME(cname)) if cname.0.to_ascii().eq_ignore_ascii_case("www.example.test.")
+        ));
+        assert!(matches!(
+            cname.response.answers()[1].data(),
+            Some(RData::A(A(ip))) if *ip == Ipv4Addr::new(192, 0, 2, 20)
+        ));
+
+        let any = resolve_name(&zones, "foo.example.test", RecordType::ANY, client);
+        assert_eq!(any.response.answers().len(), 2);
+        assert!(any.response.answers().iter().all(|record| record
+            .name()
+            .to_ascii()
+            .eq_ignore_ascii_case("foo.example.test.")));
+
+        let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn rejects_invalid_wildcard_records() {
+        for content in [
+            "foo* A 192.0.2.1\n",
+            "*foo A 192.0.2.1\n",
+            "*.* A 192.0.2.1\n",
+            "www.* A 192.0.2.1\n",
+            "foo CNAME *\n",
+        ] {
+            let file = temp_file("invalid-wildcard", content);
+            let result = StaticZones::load(vec![config(
+                "example.test",
+                file.clone(),
+                vec![],
+                false,
+                None,
+            )]);
+            assert!(result.is_err(), "content should be rejected: {}", content);
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_ptr_and_srv_records() {
+        for content in [
+            "ptr PTR\n",
+            "_svc._tcp SRV 10 5 80\n",
+            "_svc._tcp SRV 10 5 70000 target\n",
+            "_svc._tcp SRV 10 5 -1 target\n",
+            "_svc._tcp SRV 10 5 80 target extra\n",
+        ] {
+            let file = temp_file("invalid-ptr-srv", content);
+            let result = StaticZones::load(vec![config(
+                "example.test",
+                file.clone(),
+                vec![],
+                false,
+                None,
+            )]);
+            assert!(result.is_err(), "content should be rejected: {}", content);
+            let _ = fs::remove_file(file);
+        }
     }
 
     #[test]
@@ -1482,7 +1820,10 @@ mod tests {
              @ TXT \"v=spf1 mx -all\"\n\
              www 600 A 192.0.2.10\n\
              www AAAA 2001:db8::10\n\
-             alias CNAME www\n",
+             alias CNAME www\n\
+             _http._tcp 300 SRV 10 5 80 www\n\
+             reverse PTR www.example.test.\n\
+             * 300 A 192.0.2.99\n",
         );
         let internal_file = temp_file("snapshot-internal", "@ 120 A 10.0.0.1\n");
         let mut internal_clients: Vec<IpNetwork> = Vec::new();
@@ -1568,6 +1909,39 @@ mod tests {
         );
         assert!(cname.response.answers().iter().any(|record| {
             matches!(record.data(), Some(RData::CNAME(cname)) if cname.0.to_ascii().eq_ignore_ascii_case("www.example.test."))
+        }));
+        let srv = resolve_name(
+            &imported,
+            "_http._tcp.example.test",
+            RecordType::SRV,
+            "198.51.100.10",
+        );
+        assert!(srv.response.answers().iter().any(|record| {
+            matches!(
+                record.data(),
+                Some(RData::SRV(srv)) if srv.priority() == 10
+                    && srv.weight() == 5
+                    && srv.port() == 80
+                    && srv.target().to_ascii().eq_ignore_ascii_case("www.example.test.")
+            )
+        }));
+        let ptr = resolve_name(
+            &imported,
+            "reverse.example.test",
+            RecordType::PTR,
+            "198.51.100.10",
+        );
+        assert!(ptr.response.answers().iter().any(|record| {
+            matches!(record.data(), Some(RData::PTR(ptr)) if ptr.0.to_ascii().eq_ignore_ascii_case("www.example.test."))
+        }));
+        let wildcard = resolve_name(
+            &imported,
+            "unknown.example.test",
+            RecordType::A,
+            "198.51.100.10",
+        );
+        assert!(wildcard.response.answers().iter().any(|record| {
+            matches!(record.data(), Some(RData::A(A(ip))) if *ip == Ipv4Addr::new(192, 0, 2, 99))
         }));
 
         // Remplacement atomique d'un ensemble vide par le snapshot importé.

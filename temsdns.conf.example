@@ -70,6 +70,10 @@ allow-forward = 127.0.0.1, ::1, 192.168.1.0/24
 ; Fichier(s) de clients autorisés à forwarder (IP/CIDR une par ligne).
 allow-forward-file = /etc/temsdns/allow-forward.conf
 
+; Requêtes ANY pour les domaines externes : désactivées par défaut (REFUSED).
+; Les zones statiques restent régies par leur option allow-any par vue.
+allow-any = false
+
 ; --- Blocage de domaines ----------------------------------------------------
 ; Fichier texte, un domaine par ligne :
 ;   domain.tld          (correspondance exacte)
@@ -276,7 +280,10 @@ source-file = /etc/temsdns/sources/dnsbl2.sources
 ;   @ MX 10 mail.example.org.
 ;   @ TXT "v=spf1 mx -all"
 ;   blog CNAME www
-; Types supportés : A, AAAA, MX, TXT, CNAME. SOA/NS sont synthétisés.
+;   _ldap._tcp SRV 10 5 389 ldap.example.org.
+;   reverse PTR www.example.org.
+;   * A 192.0.2.99   (wildcard simple pour tous les noms non déclarés)
+; Types supportés : A, AAAA, MX, TXT, CNAME, PTR, SRV. SOA/NS sont synthétisés.
 [zone "static.example.org"]
 file = /etc/temsdns/zones/static.example.org.default.zone
 ttl = 300

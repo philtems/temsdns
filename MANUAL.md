@@ -135,6 +135,7 @@ démarrage est en revanche bloquante.
 |---|---|---|---|
 | `allow-forward` | liste d’IP/CIDR séparés par des virgules | vide | Clients autorisés à interroger des domaines externes (non locaux). Peut être répété. Si la liste totale est vide, tout forwarding est refusé. |
 | `allow-forward-file` | liste de fichiers séparés par des virgules | aucun | Fichiers contenant une IP ou un CIDR par ligne pour autoriser le forwarding. Peut être répété. |
+| `allow-any` | booléen | `false` | Autorise les requêtes de type `ANY` pour les domaines externes (forwarding/récursion). Désactivé par défaut : `ANY` externe reçoit `REFUSED` (action `ANY_DISABLED`). Les zones statiques restent régies par leur option `allow-any` par vue. Alias : `allow-any-queries`. |
 | `forwarder` / `forwarders` | liste d’adresses séparées par des virgules | aucun | Serveurs DNS amont : `IP` (port 53 par défaut) ou `IP:port`. IPv6 nu = port 53, ou `[adresse]:port`. Peut être répété. |
 | `forward-timeout-ms` | millisecondes | `2000` | Délai maximal par tentative UDP/TCP vers un amont. Minimum 1. |
 | `forward-attempts` | entier | `2` | Nombre total de tentatives avant de renvoyer `SERVFAIL`. Les amonts sont choisis en round-robin. Minimum 1. |
@@ -318,22 +319,37 @@ www      600    AAAA  2001:db8::20
 @               TXT   "v=spf1 mx -all"
 blog            CNAME www
 partenaire      CNAME cible.example.org.
+_ldap._tcp      SRV   10 5 389 ldap.example.com.
+inverse         PTR   www.example.com.
+*               A     192.0.2.99
 ```
 
 - TTL optionnel ; sinon le `ttl` de la vue est utilisé (défaut 300 s).
 - `@` désigne le sommet de zone ; `www` est relatif à l'apex.
-- Une cible MX/CNAME sans point final est relative à la zone ; avec point
-  final, elle est absolue (externe ou autre zone locale).
-- Types supportés : `A`, `AAAA`, `MX`, `TXT`, `CNAME`. `SOA` et `NS` sont
-  synthétisés pour l'apex (NS = apex).
+- Une cible MX/CNAME/PTR/SRV sans point final est relative à la zone ; avec
+  point final, elle est absolue (externe ou autre zone locale).
+- `SRV` attend `priorité poids port cible` ; la cible `.` (racine) est
+  acceptée et signifie « service indisponible ».
+- Wildcard simple supporté en tant que **propriétaire** : `*` pour
+  `*.example.test`, ou `*.sous-zone`. Il répond pour tout nom sous la zone qui
+  n'a aucun enregistrement explicite ; le nom demandé est utilisé comme
+  propriétaire dans la réponse. Un enregistrement explicitement déclaré reste
+  prioritaire (même si le type demandé est absent : `NODATA`, pas de repli sur
+  le wildcard). Si plusieurs wildcards correspondent, le plus spécifique
+  (`*.sous-zone`) l'emporte. `*` n'est accepté que comme label complet le plus
+  à gauche et est interdit dans les cibles.
+- Types supportés : `A`, `AAAA`, `MX`, `TXT`, `CNAME`, `PTR`, `SRV`. `SOA` et
+  `NS` sont synthétisés pour l'apex (NS = apex).
 - Un seul `CNAME` par nom, sans coexistence avec un autre type, et interdit au
   sommet de zone.
 - Les boucles `CNAME` internes sont détectées au chargement.
 
 Comportement des réponses :
 
-- `A`, `AAAA`, `MX`, `TXT` : réponse autoritaire `AA=1`, `RA=1` avec les
-  enregistrements de la vue sélectionnée.
+- `A`, `AAAA`, `MX`, `TXT`, `PTR`, `SRV` : réponse autoritaire `AA=1`, `RA=1`
+  avec les enregistrements de la vue sélectionnée. Tous les `SRV`/`PTR` du
+  propriétaire sont renvoyés (`SRV` comporte priorité, poids, port et cible,
+  y compris la cible racine `.`).
 - `ANY` : `REFUSED` par défaut ; autorisé uniquement si `allow-any = true` sur
   la vue. Il renvoie alors tous les enregistrements du nom dans cette vue.
 - Nom inexistant dans la zone → `NXDOMAIN` avec `SOA` en autorité.
@@ -625,7 +641,7 @@ Exemples :
 Statuts possibles : `A_RESPONSE IP`, `NS_RESPONSE`, `SOA_RESPONSE`,
 `MX_RESPONSE IP`, `TXT_RESPONSE "texte"`, `NXDOMAIN`, `NOTIMP`, `REFUSED`,
 `ERROR_n`, `RESPONSE`, ou `ACTION:<raison>` (`DENIED`, `EXEMPT`, `RATE_LIMITED`,
-`DELAYED`, `FORWARD_DENIED`, `RD0_REFUSED`, `BAD_CLASS`). La source est
+`DELAYED`, `FORWARD_DENIED`, `RD0_REFUSED`, `ANY_DISABLED`, `BAD_CLASS`). La source est
 indiquée pour `local`, `test`, `dnsbl:domaine`, `forward`, `recursive`,
 `cache` ou `no-forwarder`.
 
@@ -821,6 +837,7 @@ Options globales du serveur `temsdns` :
 | `--whitelist SOURCE` | Source de whitelist globale (fichier ou URL), répétable. |
 | `--allow-forward IP,CIDR,...` | Clients autorisés pour les domaines externes, répétable. |
 | `--allow-forward-file FILE` | Fichier de clients autorisés pour le forwarding, répétable. |
+| `--allow-any` | Autorise les requêtes `ANY` pour les domaines externes (refusées par défaut). |
 | `--forwarder IP:PORT` | Serveur DNS amont, répétable. |
 
 Options de zone (uniquement sans `--config`) :
@@ -876,9 +893,11 @@ raisons usuelles de blocage.
    `127.0.0.66` et les autres types `REFUSED`.
 6. Zone locale (DNSBL ou statique, la plus spécifique l'emporte) : réponse
    autoritaire (`AA=1`, `RA=1`). Pour une zone statique, la vue est choisie
-   selon l'IP cliente et `ANY` peut être refusé selon `allow-any`.
+   selon l'IP cliente et `ANY` peut être refusé selon `allow-any` de la vue.
 7. Domaine externe non autorisé : `REFUSED`.
-8. Domaine externe autorisé, cache présent : réponse cache (`RA=1`).
+8. Domaine externe autorisé, `ANY` et `allow-any = false` (défaut) : `REFUSED`
+   (`ANY_DISABLED`).
+9. Domaine externe autorisé, cache présent : réponse cache (`RA=1`).
 9. `RD=0` sans cache : `REFUSED`.
 10. Forwarding sans cache : réponse upstream, mise en cache si cacheable. En cas
     d’échec de tous les amonts et si `recursive-fallback = true`, bascule vers la
@@ -950,10 +969,12 @@ valides sont appliquées. Le cache de forwarding n’est pas vidé par `SIGHUP`.
 
 - Les zones DNSBL locales et leurs réponses de listing utilisent uniquement
   IPv4 (`response`, `self`, sources IPv4, requêtes de listing A). Les zones
-  statiques supportent `A`, `AAAA`, `MX`, `TXT` et `CNAME`.
-- Les zones statiques ne supportent pas les wildcards, les transferts de zone
-  (`AXFR`/`IXFR`), les délégations, DNSSEC ni les noms non terminaux vides. Les
-  `CNAME` vers des cibles externes ne sont pas poursuivis par le serveur.
+  statiques supportent `A`, `AAAA`, `MX`, `TXT`, `CNAME`, `PTR` et `SRV`.
+- Les zones statiques ne supportent pas les transferts de zone
+  (`AXFR`/`IXFR`), les délégations ni les noms non terminaux vides. Les
+  wildcards sont volontairement limités à un catch-all simple `*` / `*.sous-zone`
+  (propriétaire uniquement). Les `CNAME` vers des cibles externes ne sont pas
+  poursuivis par le serveur.
 - Le forwarding et la résolution récursive transmettent les types de requêtes
   pris en charge par Hickory DNS. Le serveur ne valide pas DNSSEC : il transmet
   `DO`/`CD` et le bit `AD` de l’amont en forwarding, mais ne positionne pas
@@ -990,7 +1011,7 @@ une trame binaire `TMR1`.
 
 - **Répliqué** : zones statiques uniquement (domaine, vues, réseaux clients
   résolus, TTL, `allow-any`, libellés de vue, enregistrements `A`, `AAAA`,
-  `MX`, `TXT`, `CNAME`).
+  `MX`, `TXT`, `CNAME`, `PTR`, `SRV`).
 - **Non répliqué** : zones DNSBL et leurs sources, whitelist, logs, rotation,
   `query-log`, `dbl-save`, rate limiting, forwarding, cache, blocage de
   domaines, interface d’écoute, clés et toute autre option locale.

@@ -71,6 +71,7 @@ pub struct GlobalConfig {
     pub forward_max_concurrent: Option<usize>,
     pub recursion: Option<bool>,
     pub recursive_fallback: Option<bool>,
+    pub allow_any_queries: Option<bool>,
     pub recursor_cache_enabled: Option<bool>,
     pub recursor_cache_ttl: Option<u64>,
     pub recursor_cache_max_entries: Option<usize>,
@@ -117,6 +118,7 @@ pub struct ServerSettings {
     pub recursor: RecursorConfig,
     pub recursion_enabled: bool,
     pub recursive_fallback: bool,
+    pub allow_any_queries: bool,
     pub cache: CacheConfig,
     pub rate_limiter: RateLimiterConfig,
     pub replication: Option<ReplicationConfig>,
@@ -422,6 +424,9 @@ fn apply_global_option(global: &mut GlobalConfig, key: &str, value: &str) -> Res
         }
         "recursion" => global.recursion = Some(parse_bool(value, key)?),
         "recursive-fallback" => global.recursive_fallback = Some(parse_bool(value, key)?),
+        "allow-any" | "allow-any-queries" => {
+            global.allow_any_queries = Some(parse_bool(value, key)?)
+        }
         "recursor-cache" | "recursor-cache-enabled" => {
             global.recursor_cache_enabled = Some(parse_bool(value, key)?)
         }
@@ -1448,6 +1453,11 @@ fn merge_configs(
     let recursor = build_recursor_config(&file_config)?;
     let recursion_enabled = file_config.recursion.unwrap_or(true);
     let recursive_fallback = file_config.recursive_fallback.unwrap_or(false);
+    let allow_any_queries = if cli_matches.is_present("allow-any") {
+        true
+    } else {
+        file_config.allow_any_queries.unwrap_or(false)
+    };
     let cache = build_cache_config(&file_config);
     let rate_limiter = build_rate_limiter_config(&file_config, max_requests)?;
     let log_rotate_archive_dir = cli_matches
@@ -1489,6 +1499,7 @@ fn merge_configs(
         recursor,
         recursion_enabled,
         recursive_fallback,
+        allow_any_queries,
         cache,
         rate_limiter,
         replication: file_config.replication.clone(),
@@ -1521,6 +1532,7 @@ pub fn parse_args() -> Result<(Vec<ZoneConfig>, ServerSettings), String> {
         .arg(Arg::with_name("log-rotate-archive-dir").long("log-rotate-archive-dir").alias("log-rotate-dir").value_name("DIR").help("Directory for rotated log archives (default: same directory as each log)").takes_value(true))
         .arg(Arg::with_name("allow-forward").long("allow-forward").value_name("IP,CIDR,...").help("Clients allowed to query external domains (repeatable)").takes_value(true).multiple(true))
         .arg(Arg::with_name("allow-forward-file").long("allow-forward-file").value_name("FILE").help("File with clients allowed to forward (repeatable)").takes_value(true).multiple(true))
+        .arg(Arg::with_name("allow-any").long("allow-any").help("Allow ANY queries for external domains (default: refused)"))
         .arg(Arg::with_name("forwarder").long("forwarder").value_name("IP:PORT").help("Upstream DNS server (repeatable)").takes_value(true).multiple(true))
         .arg(Arg::with_name("domain").short("D").long("domain").value_name("DOMAIN").help("DNSBL domain (cannot be used with --config)").takes_value(true).multiple(true).conflicts_with("config"))
         .arg(Arg::with_name("response").short("r").long("response").value_name("IP").help("Response IP for blocked queries").takes_value(true).multiple(true).conflicts_with("config"))
@@ -1836,6 +1848,22 @@ source = /tmp/b.txt
         assert_eq!(zones[0].txt_records[1].text, "second");
         assert_eq!(zones[0].mx_records.len(), 2);
         assert_eq!(zones[0].sources, vec!["/tmp/a.txt", "/tmp/b.txt"]);
+    }
+
+    #[test]
+    fn parses_allow_any_option() {
+        let path = temp_path("allow-any");
+        std::fs::write(
+            &path,
+            "[global]\nallow-any = yes\n\n[domain \"example.test\"]\n",
+        )
+        .unwrap();
+        let (global, _) = parse_config_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(global.allow_any_queries, Some(true));
+
+        let default_global = GlobalConfig::default();
+        assert!(!default_global.allow_any_queries.unwrap_or(false));
     }
 
     #[test]

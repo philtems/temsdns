@@ -214,6 +214,7 @@ blocked-domains-exceptions-file = /etc/temsdns/blocked-exceptions.txt
   *blocked-domains-exceptions*   Clients exempt from the domain blocklist
   *blocked-domains-exceptions-file* File with clients exempt from the domain blocklist
   *whitelist*                Global IP/CIDR sources (files or HTTP(S), comma-separated)
+  *allow-any*                Allow external ANY queries (default false = refused)
   *stats-interval*          Interval for rate limiting stats logging (seconds)
   *query-log*               File path for DNS query logs
   *dbl-save*                File path to save IPs found in remote DNSBLs
@@ -494,10 +495,21 @@ www      600    AAAA  2001:db8::20
 @               TXT   "v=spf1 mx -all"
 blog            CNAME www
 partner         CNAME target.example.org.
+_ldap._tcp      SRV   10 5 389 ldap.example.com.
+reverse         PTR   www.example.com.
+*               A     192.0.2.99
 ```
 
-- Supported types: `A`, `AAAA`, `MX`, `TXT`, `CNAME`; `SOA` and `NS` are
-  synthesized for the apex.
+- Supported types: `A`, `AAAA`, `MX`, `TXT`, `CNAME`, `PTR`, `SRV`; `SOA`
+  and `NS` are synthesized for the apex.
+- Simple wildcard owners are supported: `*` (or `*.sub`) in a **static zone**
+  only. It answers names under the zone that have no explicit record, with the
+  queried name as owner. Explicitly declared names stay authoritative; a more
+  specific `*.sub` wins over `*`. Wildcards are only allowed as the complete
+  leftmost owner label, and not in targets.
+- `SRV` rdata is `priority weight port target`; a target of `.` marks the
+  service as unavailable (root target). `PTR` and `SRV` targets follow the same
+  relative/absolute naming rules as `CNAME`/`MX`.
 - `@` is the apex; relative names are under the apex; a trailing dot marks an
   absolute target.
 - Every zone requires exactly one default declaration (no `clients` /
@@ -526,6 +538,8 @@ clients listed in `allow-forward` / `allow-forward-file`.
 [global]
 allow-forward = 127.0.0.1, 192.168.1.0/24
 allow-forward-file = /etc/temsdns/allow-forward.conf
+; ANY is refused for external domains unless explicitly enabled
+allow-any = false
 forwarders = 1.1.1.1:53, 9.9.9.9:53
 forward-timeout-ms = 2000
 forward-attempts = 2
@@ -553,6 +567,9 @@ Rules:
     answered authoritatively and never forwarded.
 -   A client not listed in `allow-forward` requesting an external domain gets
     `REFUSED`.
+-   `ANY` queries for external domains are disabled by default and get
+    `REFUSED`; set `allow-any = true` in `[global]` to allow them. Local
+    static zones keep their per-view `allow-any` setting.
 -   `deny-file` always takes precedence.
 -   `RD=0` queries can be answered from cache, otherwise they get `REFUSED`.
 -   Upstream responses are cached with decremented TTLs. Negative responses

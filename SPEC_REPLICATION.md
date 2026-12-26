@@ -110,8 +110,11 @@ Les fichiers texte et les noms de fichiers ne sont **pas** répliqués. Les enre
 
 Types d'enregistrements supportés en v1 (ceux acceptés par le parseur de zones statiques actuel) :
 
-- `A` (1), `AAAA` (28), `CNAME` (5), `MX` (15), `TXT` (16).
+- `A` (1), `AAAA` (28), `CNAME` (5), `PTR` (12), `MX` (15), `TXT` (16), `SRV` (33).
 - Tout autre type dans un snapshot reçu doit être rejeté (`SNAPSHOT_INVALID`).
+  Les pairs plus anciens qui ne connaissent pas `PTR`/`SRV` rejettent donc un
+  snapshot qui en contient : mettre à jour maître et esclaves ensemble si ces
+  types sont utilisés.
 
 ### 3.2 Règles de canonisation
 
@@ -120,7 +123,8 @@ Toutes les valeurs binaires sont en **gros-boutiste (big-endian)**.
 **Noms DNS (`CanonicalName`) :**
 
 - encodage wire DNS complet, non compressé, terminé par l'octet racine `0x00` ;
-- labels en minuscules ASCII ;
+- labels en minuscules ASCII, sauf le label `*` autorisé uniquement comme
+  label le plus à gauche du **owner** d'un enregistrement (wildcard simple) ;
 - longueur totale ≤ 255 octets ;
 - pas de compression de pointeurs.
 
@@ -139,7 +143,10 @@ Toutes les valeurs binaires sont en **gros-boutiste (big-endian)**.
   - `A` : 4 octets ;
   - `AAAA` : 16 octets ;
   - `CNAME` : `CanonicalName` de la cible ;
+  - `PTR` : `CanonicalName` de la cible ;
   - `MX` : préférence `u16` + `CanonicalName` de l'échange ;
+  - `SRV` : priorité `u16` + poids `u16` + port `u16` + cible `CanonicalName`
+    (la cible racine est encodée par le nom vide, soit l'octet `0x00`) ;
   - `TXT` : une ou plusieurs character-strings DNS (`len u8` + octets), en préservant exactement les octets et la casse du texte.
 - Les doublons exacts ne sont ni ajoutés ni supprimés silencieusement : le snapshot reflète les enregistrements résolus par le parseur.
 

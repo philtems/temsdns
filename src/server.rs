@@ -369,6 +369,7 @@ fn run_server(hooks: Option<ServiceHooks>) -> Result<(), String> {
     .with_whitelist_sources(settings.whitelist_sources.clone())
     .with_blocked_domains(blocked_domains.clone())
     .with_static_zones(static_zones.clone())
+    .with_allow_any_queries(settings.allow_any_queries)
     .with_recursion(
         Recursor::new(settings.recursor),
         settings.recursion_enabled,

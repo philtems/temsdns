@@ -96,7 +96,17 @@ pub enum SnapshotRData {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
     Cname(String),
-    Mx { preference: u16, exchange: String },
+    Ptr(String),
+    Mx {
+        preference: u16,
+        exchange: String,
+    },
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: String,
+    },
     Txt(Vec<Vec<u8>>),
 }
 
@@ -105,9 +115,11 @@ impl SnapshotRData {
         match self {
             SnapshotRData::A(_) => 1,
             SnapshotRData::Cname(_) => 5,
+            SnapshotRData::Ptr(_) => 12,
             SnapshotRData::Mx { .. } => 15,
             SnapshotRData::Txt(_) => 16,
             SnapshotRData::Aaaa(_) => 28,
+            SnapshotRData::Srv { .. } => 33,
         }
     }
 }
@@ -208,7 +220,7 @@ impl StaticSnapshot {
                 }
 
                 for record in &view.records {
-                    validate_canonical_name(&record.owner)?;
+                    validate_canonical_owner(&record.owner)?;
                     if record.owner != zone.domain
                         && !record.owner.ends_with(&format!(".{}", zone.domain))
                     {
@@ -375,6 +387,14 @@ fn validate_canonical_label(label: &str) -> Result<(), String> {
 }
 
 fn validate_canonical_name(name: &str) -> Result<(), String> {
+    validate_canonical_name_inner(name, false)
+}
+
+fn validate_canonical_owner(name: &str) -> Result<(), String> {
+    validate_canonical_name_inner(name, true)
+}
+
+fn validate_canonical_name_inner(name: &str, allow_wildcard: bool) -> Result<(), String> {
     if name.is_empty() {
         return Err("Empty canonical domain name".to_string());
     }
@@ -387,8 +407,18 @@ fn validate_canonical_name(name: &str) -> Result<(), String> {
             name
         ));
     }
+    let mut labels = name.split('.').peekable();
+    if allow_wildcard && labels.peek().is_some_and(|label| *label == "*") {
+        labels.next();
+        if labels.peek().is_none() {
+            return Err("Wildcard owner must have a parent domain".to_string());
+        }
+    }
     let mut wire_len = 1usize; // root terminator
-    for label in name.split('.') {
+    for label in labels {
+        if label == "*" {
+            return Err("Wildcard is only allowed as the leftmost label".to_string());
+        }
         validate_canonical_label(label)?;
         wire_len += 1 + label.len();
     }
@@ -398,11 +428,21 @@ fn validate_canonical_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_canonical_name_or_root(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        Ok(())
+    } else {
+        validate_canonical_name(name)
+    }
+}
+
 fn validate_rdata(rdata: &SnapshotRData) -> Result<(), String> {
     match rdata {
         SnapshotRData::A(_) | SnapshotRData::Aaaa(_) => Ok(()),
         SnapshotRData::Cname(target) => validate_canonical_name(target),
+        SnapshotRData::Ptr(target) => validate_canonical_name(target),
         SnapshotRData::Mx { exchange, .. } => validate_canonical_name(exchange),
+        SnapshotRData::Srv { target, .. } => validate_canonical_name_or_root(target),
         SnapshotRData::Txt(strings) => {
             if strings.is_empty() {
                 return Err("TXT record must contain at least one character-string".to_string());
@@ -438,7 +478,7 @@ fn view_sort_key(view: &ViewSnapshot) -> (u8, u8, Vec<u8>, Vec<SnapshotNetwork>)
 
 fn record_sort_key(record: &RecordSnapshot) -> Result<(Vec<u8>, u16, u32, Vec<u8>), String> {
     let mut owner_bytes = Vec::new();
-    write_canonical_name(&mut owner_bytes, &record.owner)?;
+    write_canonical_owner(&mut owner_bytes, &record.owner)?;
     let mut rdata_bytes = Vec::new();
     encode_rdata(&mut rdata_bytes, &record.rdata)?;
     Ok((
@@ -495,7 +535,7 @@ fn encode_zone(buffer: &mut Vec<u8>, zone: &ZoneSnapshot) -> Result<(), String> 
             u32::try_from(view.records.len()).map_err(|_| "Too many records".to_string())?;
         write_u32(buffer, record_count);
         for record in &view.records {
-            write_canonical_name(buffer, &record.owner)?;
+            write_canonical_owner(buffer, &record.owner)?;
             write_u16(buffer, record.rdata.record_type());
             write_u32(buffer, record.ttl);
             let mut rdata_bytes = Vec::new();
@@ -511,12 +551,22 @@ fn encode_zone(buffer: &mut Vec<u8>, zone: &ZoneSnapshot) -> Result<(), String> 
 
 fn write_canonical_name(buffer: &mut Vec<u8>, name: &str) -> Result<(), String> {
     validate_canonical_name(name)?;
+    write_canonical_name_labels(buffer, name);
+    Ok(())
+}
+
+fn write_canonical_owner(buffer: &mut Vec<u8>, name: &str) -> Result<(), String> {
+    validate_canonical_owner(name)?;
+    write_canonical_name_labels(buffer, name);
+    Ok(())
+}
+
+fn write_canonical_name_labels(buffer: &mut Vec<u8>, name: &str) {
     for label in name.split('.') {
         buffer.push(label.len() as u8);
         buffer.extend_from_slice(label.as_bytes());
     }
     buffer.push(0);
-    Ok(())
 }
 
 fn write_str16(buffer: &mut Vec<u8>, value: &str) -> Result<(), String> {
@@ -534,12 +584,28 @@ fn encode_rdata(buffer: &mut Vec<u8>, rdata: &SnapshotRData) -> Result<(), Strin
         SnapshotRData::A(address) => buffer.extend_from_slice(&address.octets()),
         SnapshotRData::Aaaa(address) => buffer.extend_from_slice(&address.octets()),
         SnapshotRData::Cname(target) => write_canonical_name(buffer, target)?,
+        SnapshotRData::Ptr(target) => write_canonical_name(buffer, target)?,
         SnapshotRData::Mx {
             preference,
             exchange,
         } => {
             write_u16(buffer, *preference);
             write_canonical_name(buffer, exchange)?;
+        }
+        SnapshotRData::Srv {
+            priority,
+            weight,
+            port,
+            target,
+        } => {
+            write_u16(buffer, *priority);
+            write_u16(buffer, *weight);
+            write_u16(buffer, *port);
+            if target.is_empty() {
+                buffer.push(0);
+            } else {
+                write_canonical_name(buffer, target)?;
+            }
         }
         SnapshotRData::Txt(strings) => {
             if strings.is_empty() {
@@ -621,7 +687,7 @@ fn decode_view(reader: &mut Reader<'_>) -> Result<ViewSnapshot, String> {
     let record_count = reader.read_u32()?;
     let mut records = Vec::new();
     for _ in 0..record_count {
-        let owner = reader.read_canonical_name()?;
+        let owner = reader.read_canonical_owner()?;
         let rtype = reader.read_u16()?;
         let ttl = reader.read_u32()?;
         let rdata_len = reader.read_u32()? as usize;
@@ -659,12 +725,25 @@ fn decode_rdata(rtype: u16, bytes: &[u8]) -> Result<SnapshotRData, String> {
             SnapshotRData::Aaaa(Ipv6Addr::from(address))
         }
         5 => SnapshotRData::Cname(reader.read_canonical_name()?),
+        12 => SnapshotRData::Ptr(reader.read_canonical_name()?),
         15 => {
             let preference = reader.read_u16()?;
             let exchange = reader.read_canonical_name()?;
             SnapshotRData::Mx {
                 preference,
                 exchange,
+            }
+        }
+        33 => {
+            let priority = reader.read_u16()?;
+            let weight = reader.read_u16()?;
+            let port = reader.read_u16()?;
+            let target = reader.read_canonical_name_or_root()?;
+            SnapshotRData::Srv {
+                priority,
+                weight,
+                port,
+                target,
             }
         }
         16 => {
@@ -748,6 +827,22 @@ impl<'a> Reader<'a> {
     }
 
     fn read_canonical_name(&mut self) -> Result<String, String> {
+        self.read_canonical_name_inner(false, false)
+    }
+
+    fn read_canonical_name_or_root(&mut self) -> Result<String, String> {
+        self.read_canonical_name_inner(true, false)
+    }
+
+    fn read_canonical_owner(&mut self) -> Result<String, String> {
+        self.read_canonical_name_inner(false, true)
+    }
+
+    fn read_canonical_name_inner(
+        &mut self,
+        allow_root: bool,
+        allow_owner_wildcard: bool,
+    ) -> Result<String, String> {
         let start = self.position;
         let mut labels = Vec::new();
         loop {
@@ -765,14 +860,31 @@ impl<'a> Reader<'a> {
             let bytes = self.read_exact(length)?;
             let label = std::str::from_utf8(bytes)
                 .map_err(|_| "Non-UTF-8 domain label in snapshot".to_string())?;
-            validate_canonical_label(label)?;
+            let is_wildcard = label == "*";
+            if is_wildcard {
+                if !allow_owner_wildcard || !labels.is_empty() {
+                    return Err("Wildcard is only allowed as leftmost owner label".to_string());
+                }
+            } else {
+                validate_canonical_label(label)?;
+            }
             labels.push(label.to_string());
             if self.position - start > 255 {
                 return Err("Wire-encoded domain name longer than 255 bytes".to_string());
             }
         }
         let name = labels.join(".");
-        validate_canonical_name(&name)?;
+        if name.is_empty() {
+            if allow_root {
+                return Ok(name);
+            }
+            return Err("Empty canonical domain name".to_string());
+        }
+        if allow_owner_wildcard {
+            validate_canonical_owner(&name)?;
+        } else {
+            validate_canonical_name(&name)?;
+        }
         Ok(name)
     }
 }
@@ -819,6 +931,36 @@ mod tests {
                                 owner: "alias.alpha.test".to_string(),
                                 ttl: 300,
                                 rdata: SnapshotRData::Cname("www.alpha.test".to_string()),
+                            },
+                            RecordSnapshot {
+                                owner: "_http._tcp.alpha.test".to_string(),
+                                ttl: 300,
+                                rdata: SnapshotRData::Srv {
+                                    priority: 10,
+                                    weight: 5,
+                                    port: 80,
+                                    target: "www.alpha.test".to_string(),
+                                },
+                            },
+                            RecordSnapshot {
+                                owner: "_down._tcp.alpha.test".to_string(),
+                                ttl: 300,
+                                rdata: SnapshotRData::Srv {
+                                    priority: 0,
+                                    weight: 0,
+                                    port: 0,
+                                    target: String::new(),
+                                },
+                            },
+                            RecordSnapshot {
+                                owner: "reverse.alpha.test".to_string(),
+                                ttl: 300,
+                                rdata: SnapshotRData::Ptr("www.alpha.test".to_string()),
+                            },
+                            RecordSnapshot {
+                                owner: "*.alpha.test".to_string(),
+                                ttl: 300,
+                                rdata: SnapshotRData::A(Ipv4Addr::new(192, 0, 2, 99)),
                             },
                         ],
                     },
@@ -1024,6 +1166,14 @@ mod tests {
         let mut outside_zone = base.clone();
         outside_zone.zones[0].views[0].records[0].owner = "www.other.test".to_string();
         assert!(outside_zone.validate().is_err());
+
+        let mut empty_ptr = base.clone();
+        empty_ptr.zones[0].views[0].records[6].rdata = SnapshotRData::Ptr(String::new());
+        assert!(empty_ptr.validate().is_err());
+
+        let mut bad_wildcard_owner = base.clone();
+        bad_wildcard_owner.zones[0].views[0].records[0].owner = "www.*.alpha.test".to_string();
+        assert!(bad_wildcard_owner.validate().is_err());
 
         let mut duplicate_domain = base.clone();
         duplicate_domain.zones.push(base.zones[0].clone());
