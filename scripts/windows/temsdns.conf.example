@@ -44,7 +44,9 @@ log-rotate-keep = 12
 log-rotate-archive-dir = C:\ProgramData\temsdns\logs\archives
 
 ; ============================================================================
-; Zone DNSBL (adapter le domaine, l'IP et les sources)
+; Zone DNSBL (optionnelle - adapter le domaine, l'IP et les sources)
+; Sans section [domain] ni [zone], temsdns fonctionne uniquement comme
+; résolveur récursif avec cache.
 ; ============================================================================
 [domain "dnsbl.example.com"]
 

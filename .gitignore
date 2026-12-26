@@ -1,4 +1,6 @@
 /target/
+/build/
+/dist/
 Cargo.lock
 *.o
 *.exe

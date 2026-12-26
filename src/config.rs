@@ -1583,12 +1583,8 @@ pub fn parse_args() -> Result<(Vec<ZoneConfig>, ServerSettings), String> {
         let (file_global, mut file_zones, static_zones) =
             parse_config_file_with_static(config_file)?;
 
-        let replication_slave = matches!(
-            &file_global.replication,
-            Some(ReplicationConfig::Slave { .. })
-        );
-        if file_zones.is_empty() && static_zones.is_empty() && !replication_slave {
-            return Err("No zones defined in configuration file".to_string());
+        if file_zones.is_empty() && static_zones.is_empty() {
+            info!("No DNSBL or static zones configured; running without local zones");
         }
 
         for zone in &mut file_zones {

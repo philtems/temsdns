@@ -82,8 +82,10 @@ Règles de syntaxe :
   des guillemets externes.
 - Une clé inconnue dans `[global]` ou une section `[domain]` produit un
   avertissement dans les logs, sans empêcher le démarrage.
-- En mode fichier de configuration, au moins une section `[domain "..."]` est
-  obligatoire.
+- En mode fichier de configuration, les sections `[domain "..."]` et
+  `[zone "..."]` sont optionnelles : une configuration limitée à `[global]`
+  démarre le serveur sans zone locale (résolution récursive/forwarding et
+  cache uniquement).
 
 ---
 

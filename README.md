@@ -153,7 +153,7 @@ The server can be configured in two ways:
 
 ### Configuration File (INI Format)
 
-The configuration file uses INI format with a *\[global\]* section, one or more *\[domain \"\...\"\]* DNSBL sections, and optionally *\[zone \"\...\"\]* static authoritative zone sections.
+The configuration file uses INI format with a *\[global\]* section, zero or more *\[domain \"\...\"\]* DNSBL sections, and optionally *\[zone \"\...\"\]* static authoritative zone sections. A configuration with only *\[global\]* (no local zones) runs as a recursive/caching resolver.
 
 #### Global Section
 

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+SELF="$0"
+if command -v readlink >/dev/null 2>&1; then
+	RESOLVED="$(readlink -f -- "$SELF" 2>/dev/null || true)"
+	if [ -n "$RESOLVED" ]; then
+		SELF="$RESOLVED"
+	fi
+fi
+ROOT="$(CDPATH= cd -- "$(dirname -- "$SELF")/.." && pwd)"
+: "${NSISDIR:=$ROOT/share/nsis}"
+: "${NSISCONFDIR:=$ROOT/etc}"
+export NSISDIR NSISCONFDIR
+exec "$ROOT/libexec/makensis" "$@"
